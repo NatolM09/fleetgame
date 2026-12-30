@@ -61,6 +61,17 @@
       "rally_offset_z": 8.0,
       "ore_per_tick": 0,
       "ore_tick_sec": 0.0
+    },
+    {
+      "id": "syn_outpost_beta",
+      "faction": "syndicate",
+      "type": "shipyard",
+      "cost_ore": 250,
+      "max_hp": 750,
+      "footprint_radius": 4.5,
+      "rally_offset_z": 8.0,
+      "ore_per_tick": 0,
+      "ore_tick_sec": 0.0
     }
   ]
 }

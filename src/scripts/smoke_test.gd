@@ -18,6 +18,7 @@ enum MatchState { PLAYING = 0, VICTORY = 1, DEFEAT = 2 }
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
 const MISSION_ID := "act1_m01"
+const BRIEFING_SCENE_PATH := "res://scenes/briefing_screen.tscn"
 const ARRIVAL_EPSILON := 0.35
 const PICK_RADIUS := 3.2
 const DRAG_THRESHOLD_PX := 8.0
@@ -140,7 +141,8 @@ var proj_team := PackedInt32Array()
 var proj_life := PackedFloat32Array()
 var _proj_count := 0
 
-# Mission & match state (loaded from data/missions/act1_m01.json).
+# Mission & match state (loaded from data/missions/<active_mission_id>.json).
+var active_mission_id: String = MISSION_ID
 var mission_elapsed := 0.0
 var starting_ore := 0
 var match_state: int = MatchState.PLAYING
@@ -172,7 +174,19 @@ func _ready() -> void:
 		push_error("Failed to load captain catalog from data/captains.json.")
 		return
 
-	if mission.load_mission(MISSION_ID):
+	var carryover_captains: Array[Dictionary] = []
+	if CampaignPersistence.has_pending_mission():
+		var pending: Dictionary = CampaignPersistence.consume_pending_mission()
+		var pending_id: String = String(pending.get("mission_id", ""))
+		if pending_id != "":
+			active_mission_id = pending_id
+		var pending_caps: Variant = pending.get("captains", [])
+		if pending_caps is Array:
+			for c_entry in (pending_caps as Array):
+				if c_entry is Dictionary:
+					carryover_captains.append(c_entry as Dictionary)
+
+	if mission.load_mission(active_mission_id):
 		starting_ore = mission.get_starting_ore()
 		production.set_ore(starting_ore)
 		var waves := mission.get_waves()
@@ -182,19 +196,26 @@ func _ready() -> void:
 			if trig is Dictionary and String(trig.get("when", "")) == "mission_start":
 				print("Mission trigger [mission_start]: %s" % String(trig.get("dialogue_id", "")))
 	else:
-		push_error("Failed to load mission '%s'." % MISSION_ID)
+		push_error("Failed to load mission '%s'." % active_mission_id)
 
 	# Starter buildings strictly on XZ plane (Y = 0), data-driven from data/buildings.json.
 	spawn_building("dir_shipyard", TEAM_PLAYER, 0.0, 30.0)
 	spawn_building("dir_extractor", TEAM_PLAYER, -20.0, 28.0)
-	spawn_building("syn_outpost_alpha", TEAM_ENEMY, 0.0, -34.0)
+
+	var objective_building_id: String = "syn_outpost_alpha"
+	for obj in mission.get_objectives():
+		if obj is Dictionary and String(obj.get("type", "")) == "destroy":
+			var target_id: String = String(obj.get("target_id", ""))
+			if target_id != "":
+				objective_building_id = target_id
+				break
+	spawn_building(objective_building_id, TEAM_ENEMY, 0.0, -34.0)
 
 	# Player starter squadron (all three GDD silhouettes from data/ships.json).
 	_spawn_ship("dir_skiff", TEAM_PLAYER, -10.0, 12.0, 0.0)
-	_spawn_ship("dir_picket", TEAM_PLAYER, 0.0, 14.0, 0.0)
+	var picket_idx: int = _spawn_ship("dir_picket", TEAM_PLAYER, 0.0, 14.0, 0.0)
 	var bastion_idx: int = _spawn_ship("dir_bastion", TEAM_PLAYER, 12.0, 16.0, 0.0)
-	if bastion_idx >= 0 and captain_catalog.has_captain("captain_vale"):
-		assign_captain(bastion_idx, "captain_vale")
+	_apply_captain_carryover(bastion_idx, picket_idx, carryover_captains)
 
 	# Hostile starter targets for immediate combat testing.
 	_spawn_ship("dir_skiff", TEAM_ENEMY, -12.0, -14.0, PI)
@@ -212,9 +233,10 @@ func _ready() -> void:
 			elif building_id == "dir_relay":
 				deploy_building_with_ore("dir_relay", 14.0, 26.0)
 		)
+		_hud.debrief_requested.connect(_open_briefing_screen)
 	_sync_renderer()
 	_sync_hud()
-	print("Stage 4 Slice 5 / Stage 5 Entry ready (%s, ore=%d). LMB/Drag: select. RMB: move/attack. 1/2/3: build ships. 4/5: Turret/Relay. Z/X/C/V: stances." % [mission.get_title(), production.get_ore()])
+	print("Stage 5 ready (%s: %s, ore=%d). LMB/Drag: select. RMB: move/attack. 1/2/3: ships. 4/5: Turret/Relay. Z/X/C/V: stances." % [active_mission_id, mission.get_title(), production.get_ore()])
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -914,6 +936,34 @@ func build_post_mission_summary() -> Dictionary:
 		"remaining_ore": production.get_ore(),
 		"captains": captains_list,
 	}
+
+
+func _open_briefing_screen() -> void:
+	_save_post_mission_briefing()
+	get_tree().change_scene_to_file(BRIEFING_SCENE_PATH)
+
+
+func _apply_captain_carryover(bastion_idx: int, picket_idx: int, carryover: Array[Dictionary]) -> void:
+	if carryover.is_empty():
+		if bastion_idx >= 0 and captain_catalog.has_captain("captain_vale"):
+			assign_captain(bastion_idx, "captain_vale")
+		return
+
+	var vale_handled := false
+	for entry in carryover:
+		var c_id: String = String(entry.get("id", ""))
+		var survived: bool = bool(entry.get("survived", false))
+		var morale: float = float(entry.get("morale", 75.0))
+		if c_id == "captain_vale":
+			vale_handled = true
+			if survived and bastion_idx >= 0 and assign_captain(bastion_idx, "captain_vale"):
+				captain_morale[bastion_idx] = clampf(morale, 0.0, 100.0)
+		elif c_id == "captain_mercer":
+			if survived and picket_idx >= 0 and assign_captain(picket_idx, "captain_mercer"):
+				captain_morale[picket_idx] = clampf(morale, 0.0, 100.0)
+
+	if not vale_handled and bastion_idx >= 0 and captain_catalog.has_captain("captain_vale"):
+		assign_captain(bastion_idx, "captain_vale")
 
 
 func _save_post_mission_briefing() -> void:

@@ -6,12 +6,14 @@ extends CanvasLayer
 
 signal ship_build_requested(ship_id: String)
 signal building_deploy_requested(building_id: String)
+signal debrief_requested()
 
 var ore_label: Label
 var selection_label: Label
 var captain_label: Label
 var result_banner: PanelContainer
 var result_label: Label
+var btn_debrief: Button
 
 var btn_skiff: Button
 var btn_picket: Button
@@ -93,11 +95,20 @@ func _build_ui() -> void:
 	result_banner.offset_bottom = 32.0
 	add_child(result_banner)
 
+	var banner_box: VBoxContainer = VBoxContainer.new()
+	banner_box.name = "BannerBox"
+	banner_box.add_theme_constant_override("separation", 8)
+	result_banner.add_child(banner_box)
+
 	result_label = Label.new()
 	result_label.name = "ResultLabel"
 	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	result_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	result_banner.add_child(result_label)
+	banner_box.add_child(result_label)
+
+	btn_debrief = _make_button("BtnDebrief", "Continue / Debrief")
+	btn_debrief.pressed.connect(func() -> void: debrief_requested.emit())
+	banner_box.add_child(btn_debrief)
 
 
 func _make_button(node_name: String, label_text: String) -> Button:

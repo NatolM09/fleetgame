@@ -1,9 +1,13 @@
 class_name CampaignPersistence
 extends RefCounted
 
-## Saves and loads post-mission captain briefing summaries as JSON under user://.
+## Saves/loads post-mission captain briefing summaries under user://
+## and holds pending mission transition state across scene changes.
 
 const DEFAULT_SAVE_PATH: String = "user://post_mission_briefing.json"
+
+static var _pending_mission_id: String = ""
+static var _pending_captains: Array[Dictionary] = []
 
 
 static func save_summary(summary: Dictionary, path: String = DEFAULT_SAVE_PATH) -> bool:
@@ -30,3 +34,27 @@ static func load_summary(path: String = DEFAULT_SAVE_PATH) -> Dictionary:
 		push_error("CampaignPersistence: invalid JSON summary at '%s'." % path)
 		return {}
 	return parsed as Dictionary
+
+
+static func set_pending_mission(mission_id: String, captains: Array[Dictionary] = []) -> void:
+	_pending_mission_id = mission_id
+	_pending_captains = captains.duplicate(true)
+
+
+static func has_pending_mission() -> bool:
+	return _pending_mission_id != ""
+
+
+static func consume_pending_mission() -> Dictionary:
+	var out: Dictionary = {
+		"mission_id": _pending_mission_id,
+		"captains": _pending_captains.duplicate(true),
+	}
+	_pending_mission_id = ""
+	_pending_captains.clear()
+	return out
+
+
+static func clear_pending_mission() -> void:
+	_pending_mission_id = ""
+	_pending_captains.clear()

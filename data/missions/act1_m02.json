@@ -1,0 +1,16 @@
+{
+  "id": "act1_m02",
+  "title": "Foundry Wake",
+  "map_bounds": { "x": 1000, "z": 1000 },
+  "starting_ore": 420,
+  "objectives": [
+    { "type": "destroy", "target_id": "syn_outpost_beta" }
+  ],
+  "waves": [
+    { "time_sec": 30, "spawn_edge": "north", "ships": { "dir_skiff": 6, "dir_picket": 3 } },
+    { "time_sec": 75, "spawn_edge": "east", "ships": { "dir_skiff": 8, "dir_bastion": 1 } }
+  ],
+  "triggers": [
+    { "when": "mission_start", "dialogue_id": "foundry_wake_intro" }
+  ]
+}
