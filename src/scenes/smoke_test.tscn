@@ -1,6 +1,7 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://scripts/smoke_test.gd" id="1_smoke"]
+[ext_resource type="Script" path="res://scripts/fleet_renderer.gd" id="2_renderer"]
 
 [sub_resource type="Environment" id="Environment_main"]
 background_mode = 1
@@ -29,16 +30,15 @@ transform = Transform3D(0.766044, -0.492404, 0.413176, 0, 0.642788, 0.766044, -0
 light_energy = 1.2
 
 [node name="Camera3D" type="Camera3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 0.642788, 0.766044, 0, -0.766044, 0.642788, 0, 48, 42)
+transform = Transform3D(1, 0, 0, 0, 0.642788, 0.766044, 0, -0.766044, 0.642788, 0, 52, 46)
 fov = 50.0
 current = true
 
 [node name="GroundPlane" type="MeshInstance3D" parent="."]
 mesh = SubResource("PlaneMesh_xz")
 
-[node name="ShipVisuals" type="Node3D" parent="."]
-
-[node name="SelectionRings" type="Node3D" parent="."]
+[node name="FleetRenderer" type="Node3D" parent="."]
+script = ExtResource("2_renderer")
 
 [node name="TargetMarker" type="MeshInstance3D" parent="."]
 visible = false
