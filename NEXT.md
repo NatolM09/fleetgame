@@ -1,10 +1,15 @@
-# NEXT.md — Active Session Handoff
+# NEXT
 
-**Current Stage:** Stage 2 (Setup) → Stage 4 (Core Prototype Smoke Test)
-**Single Next Task:** Create the Godot 4.8 project in `src/`, initialize Git + private GitHub repo, and verify one low-poly 3D wedge moves smoothly on the `XZ` plane (`Y = 0`) toward a mouse click.
+## Current Status
+- Baseline pushed to https://github.com/NatolM09/fleetgame.git (commit fa897d1 on main).
+- Godot 4.8 planar-3D smoke test passed; .gitignore excludes .godot/, src/.godot/, and *.import.
+- Ready to begin Stage 4 (Core Prototype).
 
-## Done When
-- Project opens and runs cleanly in Godot 4.8.
-- Clicking anywhere on the `XZ` plane moves the test wedge smoothly.
-- Committed and pushed to GitHub.
+## Immediate Tasks (Stage 4)
+1. Spatial grid & XZ-planar math: clamp physics, movement, ranges, and targeting to Y = 0.
+2. Ship selection & orders: plane-intersection picking plus move/attack orders driven by data/ships.json.
+3. Combat loop & rendering: cooldowns, projectiles, damage resolution, and MultiMeshInstance3D batching.
 
+## Constraints & Reminders
+- Read design/GDD.md before making gameplay or schema changes (per AGENTS.md).
+- Keep simulation logic data-driven via data/ and decoupled from editor cache files.
