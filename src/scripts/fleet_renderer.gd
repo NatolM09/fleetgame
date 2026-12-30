@@ -11,8 +11,10 @@ const INITIAL_SHOT_CAPACITY := 64
 
 var _ship_batches: Dictionary = {}
 var _shot_batches: Dictionary = {}
+var _building_batches: Dictionary = {}
 var _ring_batch: MultiMeshInstance3D
 var _mesh_cache: Dictionary = {}
+var _building_mesh_cache: Dictionary = {}
 var _shot_mesh: BoxMesh
 var _ring_mesh: TorusMesh
 
@@ -182,6 +184,100 @@ func get_total_visible_shots() -> int:
 	for mmi in _shot_batches.values():
 		total += (mmi as MultiMeshInstance3D).multimesh.visible_instance_count
 	return total
+
+
+func sync_buildings(
+	bldg_x: PackedFloat32Array,
+	bldg_z: PackedFloat32Array,
+	bldg_radius: PackedFloat32Array,
+	bldg_types: PackedStringArray,
+	bldg_teams: PackedInt32Array,
+	bldg_alive: PackedByteArray,
+	bldg_count: int
+) -> void:
+	var counts: Dictionary = {}
+	for key in _building_batches.keys():
+		counts[key] = 0
+
+	for i in range(bldg_count):
+		if bldg_alive[i] == 0:
+			continue
+
+		var key := _batch_key(bldg_types[i], bldg_teams[i])
+		if not _building_batches.has(key):
+			_setup_building_batch(bldg_types[i], bldg_teams[i])
+			counts[key] = 0
+
+		var mmi: MultiMeshInstance3D = _building_batches[key]
+		var slot: int = counts[key]
+		_ensure_capacity(mmi.multimesh, slot + 1)
+
+		var r := bldg_radius[i]
+		var b_height := 2.4 if bldg_types[i] == "shipyard" else 1.8
+		var basis := Basis.IDENTITY.scaled(Vector3(r, b_height, r))
+		var origin := Vector3(bldg_x[i], b_height * 0.5, bldg_z[i])
+		mmi.multimesh.set_instance_transform(slot, Transform3D(basis, origin))
+		counts[key] = slot + 1
+
+	for key in _building_batches.keys():
+		var mmi: MultiMeshInstance3D = _building_batches[key]
+		mmi.multimesh.visible_instance_count = counts[key]
+
+
+func get_total_visible_buildings() -> int:
+	var total := 0
+	for mmi in _building_batches.values():
+		total += (mmi as MultiMeshInstance3D).multimesh.visible_instance_count
+	return total
+
+
+func _setup_building_batch(bldg_type: String, team: int) -> void:
+	var key := _batch_key(bldg_type, team)
+	if _building_batches.has(key):
+		return
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "Buildings_%s_T%d" % [bldg_type, team]
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = _get_or_build_building_mesh(bldg_type)
+	mm.instance_count = 8
+	mm.visible_instance_count = 0
+	mmi.multimesh = mm
+
+	var mat := StandardMaterial3D.new()
+	if team == TEAM_PLAYER:
+		mat.albedo_color = Color(0.18, 0.56, 0.85) if bldg_type == "shipyard" else Color(0.92, 0.76, 0.25)
+	else:
+		mat.albedo_color = Color(0.75, 0.22, 0.20)
+	mat.roughness = 0.55
+	mat.metallic = 0.2
+	mmi.material_override = mat
+
+	add_child(mmi)
+	_building_batches[key] = mmi
+
+
+func _get_or_build_building_mesh(bldg_type: String) -> Mesh:
+	if _building_mesh_cache.has(bldg_type):
+		return _building_mesh_cache[bldg_type]
+
+	var mesh: Mesh
+	if bldg_type == "extractor":
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.75
+		cm.bottom_radius = 1.0
+		cm.height = 1.0
+		cm.radial_segments = 6
+		mesh = cm
+	else:
+		var bm := BoxMesh.new()
+		bm.size = Vector3(1.8, 1.0, 1.8)
+		mesh = bm
+
+	_building_mesh_cache[bldg_type] = mesh
+	return mesh
 
 
 func _batch_key(mesh_id: String, team: int) -> String:

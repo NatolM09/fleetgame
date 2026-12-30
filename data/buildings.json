@@ -1,0 +1,37 @@
+{
+  "buildings": [
+    {
+      "id": "dir_shipyard",
+      "faction": "directorate",
+      "type": "shipyard",
+      "cost_ore": 250,
+      "max_hp": 1200,
+      "footprint_radius": 4.0,
+      "rally_offset_z": -8.0,
+      "ore_per_tick": 0,
+      "ore_tick_sec": 0.0
+    },
+    {
+      "id": "dir_extractor",
+      "faction": "directorate",
+      "type": "extractor",
+      "cost_ore": 120,
+      "max_hp": 450,
+      "footprint_radius": 2.8,
+      "rally_offset_z": 0.0,
+      "ore_per_tick": 15,
+      "ore_tick_sec": 4.0
+    },
+    {
+      "id": "syn_outpost_alpha",
+      "faction": "syndicate",
+      "type": "shipyard",
+      "cost_ore": 250,
+      "max_hp": 500,
+      "footprint_radius": 4.0,
+      "rally_offset_z": 8.0,
+      "ore_per_tick": 0,
+      "ore_tick_sec": 0.0
+    }
+  ]
+}
