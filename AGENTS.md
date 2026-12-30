@@ -28,3 +28,16 @@
 - Build one small feature at a time and run it before reporting success.
 - After every change, state: (1) what changed, and (2) how I can test it.
 - At the end of each session, update `NEXT.md` with the single next task and commit to Git.
+## Token / Interruption Failsafes
+- Work in small, atomic sub-steps (1 file or 1 feature unit at a time). Never batch unrelated edits across many files in a single turn.
+- Always follow "Data First, Glue Last" order:
+  1. New/updated data files (`data/*.json`)
+  2. New standalone scripts (`*.gd`) without wiring them into `smoke_test.gd` yet
+  3. Wire into `smoke_test.gd` / `.tscn` scenes
+  4. Verification script (`verify_sliceX.gd`) and `NEXT.md`
+- After completing each logical unit, immediately update an `## In Progress` section in `NEXT.md` with:
+  - Completed files that are safe to keep
+  - Any incomplete file/function
+  - The exact next single step to resume from
+- Keep existing verification scripts (`verify_slice2.gd` through current) untouched and passing.
+- Keep chat replies brief; put durable state in `NEXT.md`.
