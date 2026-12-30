@@ -1,0 +1,15 @@
+{
+  "id": "act1_m01",
+  "title": "Relay Sweep",
+  "map_bounds": { "x": 1000, "z": 1000 },
+  "starting_ore": 300,
+  "objectives": [
+    { "type": "destroy", "target_id": "syn_outpost_alpha" }
+  ],
+  "waves": [
+    { "time_sec": 45, "spawn_edge": "north", "ships": { "dir_skiff": 10 } }
+  ],
+  "triggers": [
+    { "when": "mission_start", "dialogue_id": "captain_vale_intro" }
+  ]
+}

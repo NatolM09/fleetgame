@@ -1,0 +1,55 @@
+{
+  "ships": [
+    {
+      "id": "dir_skiff",
+      "faction": "directorate",
+      "role": "swarm",
+      "cost_ore": 40,
+      "build_time_sec": 3.0,
+      "max_hp": 80,
+      "speed": 26.0,
+      "turn_rate": 4.2,
+      "weapon_damage": 8,
+      "weapon_range": 18.0,
+      "fire_cooldown": 0.6,
+      "mesh_id": "wedge_small",
+      "bypass_height": 2.5,
+      "beats": ["heavy"],
+      "beaten_by": ["escort"]
+    },
+    {
+      "id": "dir_picket",
+      "faction": "directorate",
+      "role": "escort",
+      "cost_ore": 90,
+      "build_time_sec": 6.0,
+      "max_hp": 180,
+      "speed": 18.0,
+      "turn_rate": 3.0,
+      "weapon_damage": 14,
+      "weapon_range": 22.0,
+      "fire_cooldown": 0.4,
+      "mesh_id": "hex_dart",
+      "bypass_height": 3.0,
+      "beats": ["swarm"],
+      "beaten_by": ["heavy"]
+    },
+    {
+      "id": "dir_bastion",
+      "faction": "directorate",
+      "role": "heavy",
+      "cost_ore": 220,
+      "build_time_sec": 14.0,
+      "max_hp": 650,
+      "speed": 10.0,
+      "turn_rate": 1.4,
+      "weapon_damage": 45,
+      "weapon_range": 32.0,
+      "fire_cooldown": 1.8,
+      "mesh_id": "brick_large",
+      "bypass_height": 4.5,
+      "beats": ["escort"],
+      "beaten_by": ["swarm"]
+    }
+  ]
+}
