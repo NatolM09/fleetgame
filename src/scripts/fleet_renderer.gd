@@ -213,7 +213,13 @@ func sync_buildings(
 		_ensure_capacity(mmi.multimesh, slot + 1)
 
 		var r := bldg_radius[i]
-		var b_height := 2.4 if bldg_types[i] == "shipyard" else 1.8
+		var b_height := 2.4
+		if bldg_types[i] == "extractor":
+			b_height = 1.8
+		elif bldg_types[i] == "turret":
+			b_height = 1.5
+		elif bldg_types[i] == "command_relay":
+			b_height = 3.4
 		var basis := Basis.IDENTITY.scaled(Vector3(r, b_height, r))
 		var origin := Vector3(bldg_x[i], b_height * 0.5, bldg_z[i])
 		mmi.multimesh.set_instance_transform(slot, Transform3D(basis, origin))
@@ -248,7 +254,16 @@ func _setup_building_batch(bldg_type: String, team: int) -> void:
 
 	var mat := StandardMaterial3D.new()
 	if team == TEAM_PLAYER:
-		mat.albedo_color = Color(0.18, 0.56, 0.85) if bldg_type == "shipyard" else Color(0.92, 0.76, 0.25)
+		if bldg_type == "shipyard":
+			mat.albedo_color = Color(0.18, 0.56, 0.85)
+		elif bldg_type == "extractor":
+			mat.albedo_color = Color(0.92, 0.76, 0.25)
+		elif bldg_type == "turret":
+			mat.albedo_color = Color(0.45, 0.85, 0.62)
+		elif bldg_type == "command_relay":
+			mat.albedo_color = Color(0.66, 0.56, 0.98)
+		else:
+			mat.albedo_color = Color(0.18, 0.56, 0.85)
 	else:
 		mat.albedo_color = Color(0.75, 0.22, 0.20)
 	mat.roughness = 0.55
@@ -271,6 +286,20 @@ func _get_or_build_building_mesh(bldg_type: String) -> Mesh:
 		cm.height = 1.0
 		cm.radial_segments = 6
 		mesh = cm
+	elif bldg_type == "turret":
+		var tm := CylinderMesh.new()
+		tm.top_radius = 0.45
+		tm.bottom_radius = 0.85
+		tm.height = 1.0
+		tm.radial_segments = 8
+		mesh = tm
+	elif bldg_type == "command_relay":
+		var rm := CylinderMesh.new()
+		rm.top_radius = 0.15
+		rm.bottom_radius = 0.7
+		rm.height = 1.0
+		rm.radial_segments = 4
+		mesh = rm
 	else:
 		var bm := BoxMesh.new()
 		bm.size = Vector3(1.8, 1.0, 1.8)

@@ -23,6 +23,35 @@
       "ore_tick_sec": 4.0
     },
     {
+      "id": "dir_turret",
+      "faction": "directorate",
+      "type": "turret",
+      "cost_ore": 80,
+      "max_hp": 350,
+      "footprint_radius": 2.0,
+      "rally_offset_z": 0.0,
+      "ore_per_tick": 0,
+      "ore_tick_sec": 0.0,
+      "weapon_damage": 18.0,
+      "weapon_range": 24.0,
+      "fire_cooldown": 0.7
+    },
+    {
+      "id": "dir_relay",
+      "faction": "directorate",
+      "type": "command_relay",
+      "cost_ore": 150,
+      "max_hp": 500,
+      "footprint_radius": 2.6,
+      "rally_offset_z": 0.0,
+      "ore_per_tick": 0,
+      "ore_tick_sec": 0.0,
+      "aura_radius": 28.0,
+      "aura_damage_mult": 1.15,
+      "aura_cooldown_mult": 0.9,
+      "aura_morale_regen": 2.0
+    },
+    {
       "id": "syn_outpost_alpha",
       "faction": "syndicate",
       "type": "shipyard",

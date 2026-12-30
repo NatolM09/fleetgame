@@ -1,11 +1,12 @@
 extends Node3D
 
-## Stage 4 Slice 4:
+## Stage 4 Slice 5:
 ## - Strictly 2D XZ-planar simulation (Y = 0) via XZMath.
-## - Uniform 2D SpatialHashGrid for picking, target queries, projectile hits, and local separation.
+## - Uniform 2D SpatialHashGrid for picking, target queries, projectile hits, turret targeting, and separation.
 ## - Visual-only y_offset bypass arcs (clamped to +-bypass_height * 1.5), ignored by all sim/hit/range logic.
 ## - Drag-box selection projected to the XZ plane (preserving LMB click & Shift+LMB multi-select).
-## - Data-driven buildings (Shipyard, Extractor) via data/buildings.json feeding ProductionQueue.
+## - All 4 v1 buildings (Shipyard, Extractor, Turret, Command Relay) via data/buildings.json.
+## - Named Captains (ID, traits, survival flag, morale, modifiers) via data/captains.json.
 ## - Sector Stances (ANCHOR, SCREEN, PICKET, BREACH) integrated into movement & auto-engage.
 ## - Win/loss evaluation driven by act1_m01.json objectives and Shipyard survival.
 ## - Decoupled MultiMeshInstance3D batching via FleetRenderer.
@@ -48,12 +49,14 @@ const PICKET_LEASH_MULT := 2.2
 
 var catalog := ShipCatalog.new()
 var building_catalog := BuildingCatalog.new()
+var captain_catalog := CaptainCatalog.new()
 var mission := MissionLoader.new()
 var spatial_grid := SpatialHashGrid.new(GRID_CELL_SIZE)
 var production := ProductionQueue.new()
 
 # Ship simulation state (flat parallel arrays, strictly 2D on XZ; y_offset is visual-only).
 var ship_ids := PackedStringArray()
+var ship_roles := PackedStringArray()
 var mesh_ids := PackedStringArray()
 var teams := PackedInt32Array()
 var alive := PackedByteArray()
@@ -75,6 +78,20 @@ var weapon_range := PackedFloat32Array()
 var weapon_damage := PackedFloat32Array()
 var fire_cooldown := PackedFloat32Array()
 var cooldown_timer := PackedFloat32Array()
+
+# Named Captain state (flat parallel arrays, decoupled from UI & rendering).
+var captain_id := PackedStringArray()
+var captain_morale := PackedFloat32Array()
+var captain_survived := PackedByteArray()
+var captain_damage_mult := PackedFloat32Array()
+var captain_cooldown_mult := PackedFloat32Array()
+var captain_range_mult := PackedFloat32Array()
+var captain_speed_mult := PackedFloat32Array()
+
+# Command Relay aura state per ship (recomputed on XZ plane each physics tick).
+var in_relay_aura := PackedByteArray()
+var relay_damage_mult := PackedFloat32Array()
+var relay_cooldown_mult := PackedFloat32Array()
 
 var order_type := PackedInt32Array()
 var stance := PackedInt32Array()
@@ -101,6 +118,14 @@ var bldg_ore_per_tick := PackedInt32Array()
 var bldg_ore_tick_sec := PackedFloat32Array()
 var bldg_ore_timer := PackedFloat32Array()
 var bldg_rally_offset_z := PackedFloat32Array()
+var bldg_weapon_damage := PackedFloat32Array()
+var bldg_weapon_range := PackedFloat32Array()
+var bldg_fire_cooldown := PackedFloat32Array()
+var bldg_cooldown_timer := PackedFloat32Array()
+var bldg_aura_radius := PackedFloat32Array()
+var bldg_aura_damage_mult := PackedFloat32Array()
+var bldg_aura_cooldown_mult := PackedFloat32Array()
+var bldg_aura_morale_regen := PackedFloat32Array()
 var _bldg_count := 0
 
 # Projectile simulation state (flat parallel arrays, swap-remove, strictly XZ at Y = 0).
@@ -140,6 +165,10 @@ func _ready() -> void:
 		push_error("Failed to load building catalog from data/buildings.json.")
 		return
 
+	if not captain_catalog.load_default():
+		push_error("Failed to load captain catalog from data/captains.json.")
+		return
+
 	if mission.load_mission(MISSION_ID):
 		starting_ore = mission.get_starting_ore()
 		production.set_ore(starting_ore)
@@ -160,7 +189,9 @@ func _ready() -> void:
 	# Player starter squadron (all three GDD silhouettes from data/ships.json).
 	_spawn_ship("dir_skiff", TEAM_PLAYER, -10.0, 12.0, 0.0)
 	_spawn_ship("dir_picket", TEAM_PLAYER, 0.0, 14.0, 0.0)
-	_spawn_ship("dir_bastion", TEAM_PLAYER, 12.0, 16.0, 0.0)
+	var bastion_idx: int = _spawn_ship("dir_bastion", TEAM_PLAYER, 12.0, 16.0, 0.0)
+	if bastion_idx >= 0 and captain_catalog.has_captain("captain_vale"):
+		assign_captain(bastion_idx, "captain_vale")
 
 	# Hostile starter targets for immediate combat testing.
 	_spawn_ship("dir_skiff", TEAM_ENEMY, -12.0, -14.0, PI)
@@ -171,7 +202,7 @@ func _ready() -> void:
 
 	spatial_grid.rebuild(pos_x, pos_z, alive)
 	_sync_renderer()
-	print("Stage 4 Slice 4 ready (%s, ore=%d). LMB/Drag: select. RMB: move/attack. 1/2/3: build. Z/X/C/V: ANCHOR/SCREEN/PICKET/BREACH." % [mission.get_title(), production.get_ore()])
+	print("Stage 4 Slice 5 ready (%s, ore=%d). LMB/Drag: select. RMB: move/attack. 1/2/3: build ships. 4/5: Turret/Relay. Z/X/C/V: stances." % [mission.get_title(), production.get_ore()])
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -184,6 +215,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				queue_production("dir_picket")
 			elif ek.keycode == KEY_3:
 				queue_production("dir_bastion")
+			elif ek.keycode == KEY_4:
+				deploy_building_with_ore("dir_turret", -12.0, 22.0)
+			elif ek.keycode == KEY_5:
+				deploy_building_with_ore("dir_relay", 14.0, 26.0)
 			elif ek.keycode == KEY_Z:
 				set_selected_stance(SectorStance.ANCHOR)
 			elif ek.keycode == KEY_X:
@@ -234,10 +269,10 @@ func _physics_process(delta: float) -> void:
 
 	mission_elapsed += delta
 	_process_mission_waves()
+	spatial_grid.rebuild(pos_x, pos_z, alive)
 	_process_buildings(delta)
 	_process_production(delta)
 
-	spatial_grid.rebuild(pos_x, pos_z, alive)
 	_step_ships(delta)
 	_step_projectiles(delta)
 	_evaluate_match_state()
@@ -302,7 +337,7 @@ func _step_ships(delta: float) -> void:
 				continue
 			goal_x = pos_x[t_idx]
 			goal_z = pos_z[t_idx]
-			stop_dist = weapon_range[i]
+			stop_dist = get_effective_range(i)
 		elif ot == OrderType.ATTACK_BUILDING:
 			var b_idx := target_building[i]
 			if b_idx < 0 or b_idx >= _bldg_count or bldg_alive[b_idx] == 0:
@@ -313,7 +348,7 @@ func _step_ships(delta: float) -> void:
 				continue
 			goal_x = bldg_x[b_idx]
 			goal_z = bldg_z[b_idx]
-			stop_dist = weapon_range[i] + bldg_radius[b_idx] * 0.5
+			stop_dist = get_effective_range(i) + bldg_radius[b_idx] * 0.5
 
 		var delta_vec := XZMath.delta_xz(pos_x[i], pos_z[i], goal_x, goal_z)
 		var dist := delta_vec.length()
@@ -332,7 +367,7 @@ func _step_ships(delta: float) -> void:
 			elif ot == OrderType.ATTACK_BUILDING:
 				if dist > 0.001:
 					yaw[i] = rotate_toward(yaw[i], XZMath.yaw_towards(delta_vec.x, delta_vec.y), turn_rate[i] * delta)
-				_try_fire_at_point(i, goal_x, goal_z, weapon_range[i] + bldg_radius[target_building[i]])
+				_try_fire_at_point(i, goal_x, goal_z, get_effective_range(i) + bldg_radius[target_building[i]])
 			var hold_vel := XZMath.clamp_velocity_xz(Vector3(sep_vec.x, 0.0, sep_vec.y))
 			vel_x[i] = hold_vel.x
 			vel_z[i] = hold_vel.z
@@ -345,9 +380,11 @@ func _step_idle_with_stance(i: int, sep_vec: Vector2, delta: float) -> void:
 	var enemy_team := TEAM_ENEMY if teams[i] == TEAM_PLAYER else TEAM_PLAYER
 	var s := stance[i]
 
+	var eff_range: float = get_effective_range(i)
+
 	if s == SectorStance.ANCHOR:
 		_apply_idle_separation(i, sep_vec, delta)
-		var in_rng := spatial_grid.find_nearest(pos_x[i], pos_z[i], weapon_range[i], pos_x, pos_z, teams, enemy_team)
+		var in_rng := spatial_grid.find_nearest(pos_x[i], pos_z[i], eff_range, pos_x, pos_z, teams, enemy_team)
 		if in_rng >= 0:
 			var d := XZMath.delta_xz(pos_x[i], pos_z[i], pos_x[in_rng], pos_z[in_rng])
 			if d.length_squared() > 0.001:
@@ -360,13 +397,13 @@ func _step_idle_with_stance(i: int, sep_vec: Vector2, delta: float) -> void:
 		if breach_target >= 0:
 			var d := XZMath.delta_xz(pos_x[i], pos_z[i], pos_x[breach_target], pos_z[breach_target])
 			var dist := d.length()
-			if dist <= weapon_range[i]:
+			if dist <= eff_range:
 				_apply_idle_separation(i, sep_vec, delta)
 				if dist > 0.001:
 					yaw[i] = rotate_toward(yaw[i], XZMath.yaw_towards(d.x, d.y), turn_rate[i] * delta)
 				_try_fire(i, breach_target)
 			else:
-				_steer_toward_xz(i, d, dist, weapon_range[i], false, sep_vec, delta)
+				_steer_toward_xz(i, d, dist, eff_range, false, sep_vec, delta)
 			return
 		var breach_bldg := _find_nearest_enemy_building(pos_x[i], pos_z[i], enemy_team)
 		if breach_bldg >= 0:
@@ -378,8 +415,8 @@ func _step_idle_with_stance(i: int, sep_vec: Vector2, delta: float) -> void:
 	# SCREEN or PICKET: detect & intercept within leash around (anchor_x, anchor_z).
 	var detect_mult := SCREEN_DETECT_MULT if s == SectorStance.SCREEN else PICKET_DETECT_MULT
 	var leash_mult := SCREEN_LEASH_MULT if s == SectorStance.SCREEN else PICKET_LEASH_MULT
-	var detect_radius := weapon_range[i] * detect_mult
-	var leash_radius := weapon_range[i] * leash_mult
+	var detect_radius := eff_range * detect_mult
+	var leash_radius := eff_range * leash_mult
 
 	var target_idx := spatial_grid.find_nearest(
 		anchor_x[i], anchor_z[i], detect_radius, pos_x, pos_z, teams, enemy_team
@@ -387,7 +424,7 @@ func _step_idle_with_stance(i: int, sep_vec: Vector2, delta: float) -> void:
 	if target_idx >= 0:
 		var to_target := XZMath.delta_xz(pos_x[i], pos_z[i], pos_x[target_idx], pos_z[target_idx])
 		var dist := to_target.length()
-		if dist <= weapon_range[i]:
+		if dist <= eff_range:
 			_apply_idle_separation(i, sep_vec, delta)
 			if dist > 0.001:
 				yaw[i] = rotate_toward(yaw[i], XZMath.yaw_towards(to_target.x, to_target.y), turn_rate[i] * delta)
@@ -395,7 +432,7 @@ func _step_idle_with_stance(i: int, sep_vec: Vector2, delta: float) -> void:
 			return
 		var dist_from_anchor := XZMath.distance(pos_x[i], pos_z[i], anchor_x[i], anchor_z[i])
 		if dist_from_anchor <= leash_radius:
-			_steer_toward_xz(i, to_target, dist, weapon_range[i], false, sep_vec, delta)
+			_steer_toward_xz(i, to_target, dist, eff_range, false, sep_vec, delta)
 			return
 
 	# No valid threat inside leash — return smoothly toward anchor if drifted outside tolerance.
@@ -425,7 +462,7 @@ func _steer_toward_xz(i: int, delta_vec: Vector2, dist: float, stop_dist: float,
 	var fwd := XZMath.forward_xz(new_yaw)
 	var dir := delta_vec / dist
 	var alignment := fwd.dot(dir)
-	var move_speed := speed[i] * clampf(alignment, 0.25, 1.0)
+	var move_speed := get_effective_speed(i) * clampf(alignment, 0.25, 1.0)
 	var max_step := dist - (0.0 if exact_move else stop_dist * 0.95)
 	var step := minf(move_speed * delta, maxf(max_step, 0.0))
 
@@ -445,15 +482,54 @@ func _steer_toward_xz(i: int, delta_vec: Vector2, dist: float, stop_dist: float,
 
 
 func _process_buildings(delta: float) -> void:
+	# Reset Command Relay aura modifiers before recalculating strictly on XZ plane (Y = 0).
+	for s_i in range(_ship_count):
+		in_relay_aura[s_i] = 0
+		relay_damage_mult[s_i] = 1.0
+		relay_cooldown_mult[s_i] = 1.0
+
 	for i in range(_bldg_count):
-		if bldg_alive[i] == 0 or bldg_teams[i] != TEAM_PLAYER:
+		if bldg_alive[i] == 0:
 			continue
-		if bldg_types[i] != "extractor" or bldg_ore_per_tick[i] <= 0 or bldg_ore_tick_sec[i] <= 0.0:
-			continue
-		bldg_ore_timer[i] += delta
-		while bldg_ore_timer[i] >= bldg_ore_tick_sec[i]:
-			bldg_ore_timer[i] -= bldg_ore_tick_sec[i]
-			production.add_ore(bldg_ore_per_tick[i])
+
+		var b_type: String = bldg_types[i]
+		if b_type == "extractor" and bldg_teams[i] == TEAM_PLAYER:
+			if bldg_ore_per_tick[i] > 0 and bldg_ore_tick_sec[i] > 0.0:
+				bldg_ore_timer[i] += delta
+				while bldg_ore_timer[i] >= bldg_ore_tick_sec[i]:
+					bldg_ore_timer[i] -= bldg_ore_tick_sec[i]
+					production.add_ore(bldg_ore_per_tick[i])
+		elif b_type == "turret":
+			if bldg_cooldown_timer[i] > 0.0:
+				bldg_cooldown_timer[i] = maxf(bldg_cooldown_timer[i] - delta, 0.0)
+			if bldg_cooldown_timer[i] <= 0.0 and bldg_weapon_range[i] > 0.0:
+				var enemy_team := TEAM_ENEMY if bldg_teams[i] == TEAM_PLAYER else TEAM_PLAYER
+				var target_idx := spatial_grid.find_nearest(
+					bldg_x[i], bldg_z[i], bldg_weapon_range[i], pos_x, pos_z, teams, enemy_team
+				)
+				if target_idx >= 0:
+					_fire_projectile_xz(
+						bldg_x[i],
+						bldg_z[i],
+						pos_x[target_idx],
+						pos_z[target_idx],
+						bldg_teams[i],
+						bldg_weapon_damage[i],
+						1.8
+					)
+					bldg_cooldown_timer[i] = bldg_fire_cooldown[i]
+		elif b_type == "command_relay":
+			var aura_r: float = bldg_aura_radius[i]
+			var relay_team: int = bldg_teams[i]
+			var allies := spatial_grid.query_radius(bldg_x[i], bldg_z[i], aura_r, pos_x, pos_z)
+			for s_idx in allies:
+				if alive[s_idx] == 0 or teams[s_idx] != relay_team:
+					continue
+				in_relay_aura[s_idx] = 1
+				relay_damage_mult[s_idx] = maxf(relay_damage_mult[s_idx], bldg_aura_damage_mult[i])
+				relay_cooldown_mult[s_idx] = minf(relay_cooldown_mult[s_idx], bldg_aura_cooldown_mult[i])
+				if captain_id[s_idx] != "" and captain_survived[s_idx] != 0 and bldg_aura_morale_regen[i] > 0.0:
+					adjust_captain_morale(s_idx, bldg_aura_morale_regen[i] * delta)
 
 
 func _process_production(delta: float) -> void:
@@ -481,6 +557,20 @@ func queue_production(ship_id: String) -> bool:
 	return false
 
 
+func deploy_building_with_ore(building_id: String, x: float, z: float) -> int:
+	var stats := building_catalog.get_building(building_id)
+	if stats.is_empty():
+		return -1
+	var cost: int = int(stats.get("cost_ore", 0))
+	if production.get_ore() < cost:
+		print("Cannot deploy %s (insufficient ore=%d, need=%d)" % [building_id, production.get_ore(), cost])
+		return -1
+	production.set_ore(production.get_ore() - cost)
+	var idx := spawn_building(building_id, TEAM_PLAYER, x, z)
+	print("Deployed %s at (%.1f, %.1f). Ore: %d" % [building_id, x, z, production.get_ore()])
+	return idx
+
+
 func spawn_building(building_id: String, team: int, x: float, z: float) -> int:
 	var stats := building_catalog.get_building(building_id)
 	if stats.is_empty():
@@ -502,6 +592,14 @@ func spawn_building(building_id: String, team: int, x: float, z: float) -> int:
 	bldg_ore_tick_sec.append(float(stats.get("ore_tick_sec", 0.0)))
 	bldg_ore_timer.append(0.0)
 	bldg_rally_offset_z.append(float(stats.get("rally_offset_z", 0.0)))
+	bldg_weapon_damage.append(float(stats.get("weapon_damage", 0.0)))
+	bldg_weapon_range.append(float(stats.get("weapon_range", 0.0)))
+	bldg_fire_cooldown.append(float(stats.get("fire_cooldown", 1.0)))
+	bldg_cooldown_timer.append(0.0)
+	bldg_aura_radius.append(float(stats.get("aura_radius", 0.0)))
+	bldg_aura_damage_mult.append(float(stats.get("aura_damage_mult", 1.0)))
+	bldg_aura_cooldown_mult.append(float(stats.get("aura_cooldown_mult", 1.0)))
+	bldg_aura_morale_regen.append(float(stats.get("aura_morale_regen", 0.0)))
 	_bldg_count += 1
 	return idx
 
@@ -569,7 +667,7 @@ func _find_nearest_enemy_building(x: float, z: float, enemy_team: int) -> int:
 func _try_fire(shooter_idx: int, target_idx: int) -> void:
 	if target_idx < 0 or target_idx >= _ship_count or alive[target_idx] == 0:
 		return
-	_try_fire_at_point(shooter_idx, pos_x[target_idx], pos_z[target_idx], weapon_range[shooter_idx])
+	_try_fire_at_point(shooter_idx, pos_x[target_idx], pos_z[target_idx], get_effective_range(shooter_idx))
 
 
 func _try_fire_at_point(shooter_idx: int, tx: float, tz: float, max_range: float) -> void:
@@ -578,12 +676,33 @@ func _try_fire_at_point(shooter_idx: int, tx: float, tz: float, max_range: float
 	if not XZMath.in_range(pos_x[shooter_idx], pos_z[shooter_idx], tx, tz, max_range):
 		return
 
-	var dir := XZMath.direction_xz(pos_x[shooter_idx], pos_z[shooter_idx], tx, tz)
-	if dir == Vector2.ZERO:
-		return
+	if _fire_projectile_xz(
+		pos_x[shooter_idx],
+		pos_z[shooter_idx],
+		tx,
+		tz,
+		teams[shooter_idx],
+		get_effective_damage(shooter_idx),
+		1.4
+	):
+		cooldown_timer[shooter_idx] = get_effective_cooldown(shooter_idx)
 
-	var spawn_x := pos_x[shooter_idx] + dir.x * 1.4
-	var spawn_z := pos_z[shooter_idx] + dir.y * 1.4
+
+func _fire_projectile_xz(
+	from_x: float,
+	from_z: float,
+	tx: float,
+	tz: float,
+	team: int,
+	damage: float,
+	muzzle_offset: float
+) -> bool:
+	var dir := XZMath.direction_xz(from_x, from_z, tx, tz)
+	if dir == Vector2.ZERO:
+		return false
+
+	var spawn_x := from_x + dir.x * muzzle_offset
+	var spawn_z := from_z + dir.y * muzzle_offset
 	var vel := XZMath.clamp_velocity_xz(Vector3(dir.x * PROJECTILE_SPEED, 0.0, dir.y * PROJECTILE_SPEED))
 
 	proj_x.append(spawn_x)
@@ -591,12 +710,66 @@ func _try_fire_at_point(shooter_idx: int, tx: float, tz: float, max_range: float
 	proj_vx.append(vel.x)
 	proj_vz.append(vel.z)
 	proj_yaw.append(XZMath.yaw_towards(dir.x, dir.y))
-	proj_damage.append(weapon_damage[shooter_idx])
-	proj_team.append(teams[shooter_idx])
+	proj_damage.append(damage)
+	proj_team.append(team)
 	proj_life.append(PROJECTILE_MAX_LIFE)
 	_proj_count += 1
+	return true
 
-	cooldown_timer[shooter_idx] = fire_cooldown[shooter_idx]
+
+func assign_captain(ship_idx: int, cap_id: String) -> bool:
+	if ship_idx < 0 or ship_idx >= _ship_count or alive[ship_idx] == 0:
+		return false
+	if not captain_catalog.has_captain(cap_id):
+		return false
+
+	var data: Dictionary = captain_catalog.get_captain(cap_id)
+	var eligible: Variant = data.get("eligible_roles", [])
+	if eligible is Array and not (eligible as Array).is_empty():
+		var role_str: String = ship_roles[ship_idx]
+		var allowed := false
+		for r in (eligible as Array):
+			if String(r) == role_str:
+				allowed = true
+				break
+		if not allowed:
+			return false
+
+	var mods: Dictionary = data.get("modifiers", {}) as Dictionary
+	captain_id[ship_idx] = cap_id
+	captain_morale[ship_idx] = clampf(float(data.get("base_morale", 75.0)), 0.0, 100.0)
+	captain_survived[ship_idx] = 1 if bool(data.get("survived", true)) else 0
+	captain_damage_mult[ship_idx] = float(mods.get("damage_mult", 1.0))
+	captain_cooldown_mult[ship_idx] = float(mods.get("cooldown_mult", 1.0))
+	captain_range_mult[ship_idx] = float(mods.get("range_mult", 1.0))
+	captain_speed_mult[ship_idx] = float(mods.get("speed_mult", 1.0))
+	return true
+
+
+func adjust_captain_morale(ship_idx: int, delta_morale: float) -> void:
+	if ship_idx < 0 or ship_idx >= _ship_count or captain_id[ship_idx] == "":
+		return
+	captain_morale[ship_idx] = clampf(captain_morale[ship_idx] + delta_morale, 0.0, 100.0)
+
+
+func get_effective_damage(ship_idx: int) -> float:
+	var morale_mult := 1.0
+	if captain_id[ship_idx] != "" and captain_survived[ship_idx] != 0:
+		# Subtle morale scaling: 0.9x at 0 morale up to 1.1x at 100 morale.
+		morale_mult = lerpf(0.9, 1.1, captain_morale[ship_idx] / 100.0)
+	return weapon_damage[ship_idx] * captain_damage_mult[ship_idx] * morale_mult * relay_damage_mult[ship_idx]
+
+
+func get_effective_cooldown(ship_idx: int) -> float:
+	return maxf(fire_cooldown[ship_idx] * captain_cooldown_mult[ship_idx] * relay_cooldown_mult[ship_idx], 0.05)
+
+
+func get_effective_range(ship_idx: int) -> float:
+	return weapon_range[ship_idx] * captain_range_mult[ship_idx]
+
+
+func get_effective_speed(ship_idx: int) -> float:
+	return speed[ship_idx] * captain_speed_mult[ship_idx]
 
 
 func _step_projectiles(delta: float) -> void:
@@ -645,6 +818,9 @@ func _apply_damage(ship_idx: int, dmg: float) -> void:
 	if hp[ship_idx] <= 0.0:
 		hp[ship_idx] = 0.0
 		alive[ship_idx] = 0
+		if captain_id[ship_idx] != "" and captain_survived[ship_idx] != 0:
+			captain_survived[ship_idx] = 0
+			print("Captain lost: %s" % captain_id[ship_idx])
 		selected[ship_idx] = 0
 		order_type[ship_idx] = OrderType.NONE
 		target_ship[ship_idx] = -1
@@ -940,6 +1116,7 @@ func _spawn_ship(ship_id: String, team: int, x: float, z: float, initial_yaw: fl
 
 	var idx := _ship_count
 	ship_ids.append(ship_id)
+	ship_roles.append(String(stats.get("role", "swarm")))
 	mesh_ids.append(String(stats.get("mesh_id", "wedge_small")))
 	teams.append(team)
 	alive.append(1)
@@ -962,6 +1139,18 @@ func _spawn_ship(ship_id: String, team: int, x: float, z: float, initial_yaw: fl
 	weapon_damage.append(float(stats.get("weapon_damage", 0.0)))
 	fire_cooldown.append(float(stats.get("fire_cooldown", 1.0)))
 	cooldown_timer.append(0.0)
+
+	captain_id.append("")
+	captain_morale.append(0.0)
+	captain_survived.append(0)
+	captain_damage_mult.append(1.0)
+	captain_cooldown_mult.append(1.0)
+	captain_range_mult.append(1.0)
+	captain_speed_mult.append(1.0)
+
+	in_relay_aura.append(0)
+	relay_damage_mult.append(1.0)
+	relay_cooldown_mult.append(1.0)
 
 	order_type.append(OrderType.NONE)
 	stance.append(SectorStance.SCREEN)
