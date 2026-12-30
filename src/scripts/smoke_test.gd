@@ -1,11 +1,12 @@
 extends Node3D
 
-## Stage 4 Slice 2:
+## Stage 4 Slice 3:
 ## - Strictly 2D XZ-planar simulation (Y = 0) via XZMath.
-## - Uniform 2D SpatialHashGrid for picking, target queries, and projectile hit checks.
-## - Data-driven ship stats from data/ships.json (ShipCatalog) and waves from data/missions/act1_m01.json (MissionLoader).
-## - Weapon cooldowns, XZ projectile simulation, damage, and destruction resolution.
-## - Decoupled MultiMeshInstance3D batching via FleetRenderer for ships, selection rings, and active shots.
+## - Uniform 2D SpatialHashGrid for picking, target queries, projectile hits, and local separation.
+## - Visual-only y_offset bypass arcs (clamped to +-bypass_height * 1.5), ignored by all sim/hit/range logic.
+## - Drag-box selection projected to the XZ plane (preserving LMB click & Shift+LMB multi-select).
+## - Data-driven economy/production queue using data/ships.json and act1_m01.json starting_ore.
+## - Decoupled MultiMeshInstance3D batching via FleetRenderer.
 
 enum OrderType { NONE = 0, MOVE = 1, ATTACK = 2 }
 
@@ -14,6 +15,7 @@ const TEAM_ENEMY := 1
 const MISSION_ID := "act1_m01"
 const ARRIVAL_EPSILON := 0.35
 const PICK_RADIUS := 3.2
+const DRAG_THRESHOLD_PX := 8.0
 const FORMATION_SPACING := 4.5
 const GRID_CELL_SIZE := 20.0
 const PROJECTILE_SPEED := 65.0
@@ -21,16 +23,27 @@ const PROJECTILE_MAX_LIFE := 1.6
 const PROJECTILE_HIT_RADIUS := 2.2
 const MAX_VISIBLE_SPAWN_EXTENT := 40.0
 
+# Separation operates strictly on XZ; visual bypass arc is y_offset-only.
+const SEPARATION_RADIUS := 5.5
+const SEPARATION_STRENGTH := 10.0
+const BYPASS_TRIGGER_RADIUS := 5.0
+const BYPASS_CLAMP_FACTOR := 1.5
+const BYPASS_SPRING_SPEED := 6.0
+
+const RALLY_ORIGIN := Vector2(0.0, 22.0)
+
 @onready var _camera: Camera3D = $Camera3D
 @onready var _ground_plane: MeshInstance3D = $GroundPlane
 @onready var _renderer: FleetRenderer = $FleetRenderer
 @onready var _target_marker: MeshInstance3D = $TargetMarker
+@onready var _box_overlay: SelectionBoxOverlay = $SelectionLayer/SelectionBoxOverlay
 
 var catalog := ShipCatalog.new()
 var mission := MissionLoader.new()
 var spatial_grid := SpatialHashGrid.new(GRID_CELL_SIZE)
+var production := ProductionQueue.new()
 
-# Ship simulation state (flat parallel arrays, strictly 2D on XZ, y_offset = 0.0).
+# Ship simulation state (flat parallel arrays, strictly 2D on XZ; y_offset is visual-only).
 var ship_ids := PackedStringArray()
 var mesh_ids := PackedStringArray()
 var teams := PackedInt32Array()
@@ -43,6 +56,7 @@ var vel_x := PackedFloat32Array()
 var vel_z := PackedFloat32Array()
 var yaw := PackedFloat32Array()
 var y_offset := PackedFloat32Array()
+var bypass_height := PackedFloat32Array()
 
 var hp := PackedFloat32Array()
 var max_hp := PackedFloat32Array()
@@ -76,6 +90,12 @@ var mission_elapsed := 0.0
 var starting_ore := 0
 var _wave_spawned := PackedByteArray()
 
+# Drag-box selection state (screen-space start/current projected to XZ on release).
+var _is_dragging := false
+var _drag_shift := false
+var _drag_start_screen := Vector2.ZERO
+var _drag_current_screen := Vector2.ZERO
+
 
 func _ready() -> void:
 	_setup_ground_material()
@@ -87,6 +107,7 @@ func _ready() -> void:
 
 	if mission.load_mission(MISSION_ID):
 		starting_ore = mission.get_starting_ore()
+		production.set_ore(starting_ore)
 		var waves := mission.get_waves()
 		_wave_spawned.resize(waves.size())
 		_wave_spawned.fill(0)
@@ -110,31 +131,59 @@ func _ready() -> void:
 
 	spatial_grid.rebuild(pos_x, pos_z, alive)
 	_sync_renderer()
-	print("Stage 4 Slice 2 ready (%s, ore=%d). LMB: select. RMB ground: move. RMB enemy: attack." % [mission.get_title(), starting_ore])
+	print("Stage 4 Slice 3 ready (%s, ore=%d). LMB/Drag: select. RMB: move/attack. Keys 1/2/3: build skiff/picket/bastion." % [mission.get_title(), production.get_ore()])
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var ek := event as InputEventKey
+		if ek.pressed and not ek.echo:
+			if ek.keycode == KEY_1:
+				queue_production("dir_skiff")
+			elif ek.keycode == KEY_2:
+				queue_production("dir_picket")
+			elif ek.keycode == KEY_3:
+				queue_production("dir_bastion")
+		return
+
+	if event is InputEventMouseMotion and _is_dragging:
+		var mm := event as InputEventMouseMotion
+		_drag_current_screen = mm.position
+		if _drag_start_screen.distance_to(_drag_current_screen) >= DRAG_THRESHOLD_PX:
+			_box_overlay.set_box(_drag_start_screen, _drag_current_screen)
+		return
+
 	if not (event is InputEventMouseButton):
 		return
 
 	var mb := event as InputEventMouseButton
-	if not mb.pressed:
-		return
-
-	var hit: Variant = _raycast_xz(mb.position)
-	if hit == null:
-		return
-	var hit_pos := hit as Vector3
-
 	if mb.button_index == MOUSE_BUTTON_LEFT:
-		handle_select_at(hit_pos.x, hit_pos.z, mb.shift_pressed)
-	elif mb.button_index == MOUSE_BUTTON_RIGHT:
-		handle_order_at(hit_pos.x, hit_pos.z)
+		if mb.pressed:
+			_is_dragging = true
+			_drag_shift = mb.shift_pressed
+			_drag_start_screen = mb.position
+			_drag_current_screen = mb.position
+		elif _is_dragging:
+			_is_dragging = false
+			_box_overlay.clear_box()
+			if _drag_start_screen.distance_to(mb.position) >= DRAG_THRESHOLD_PX:
+				handle_box_select_screen(_drag_start_screen, mb.position, _drag_shift)
+			else:
+				var hit: Variant = _raycast_xz(mb.position)
+				if hit != null:
+					var hit_pos := hit as Vector3
+					handle_select_at(hit_pos.x, hit_pos.z, _drag_shift)
+	elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+		var hit: Variant = _raycast_xz(mb.position)
+		if hit != null:
+			var hit_pos := hit as Vector3
+			handle_order_at(hit_pos.x, hit_pos.z)
 
 
 func _physics_process(delta: float) -> void:
 	mission_elapsed += delta
 	_process_mission_waves()
+	_process_production(delta)
 
 	spatial_grid.rebuild(pos_x, pos_z, alive)
 	_step_ships(delta)
@@ -153,12 +202,45 @@ func _step_ships(delta: float) -> void:
 		if cooldown_timer[i] > 0.0:
 			cooldown_timer[i] = maxf(cooldown_timer[i] - delta, 0.0)
 
+		# Local XZ separation query and visual-only y_offset bypass calculation.
+		var sep_vec := Vector2.ZERO
+		var nearest_dist := INF
+		var nearest_idx := -1
+		var neighbors := spatial_grid.query_radius(pos_x[i], pos_z[i], SEPARATION_RADIUS, pos_x, pos_z, i)
+		for n_idx in neighbors:
+			if alive[n_idx] == 0:
+				continue
+			var to_self := XZMath.delta_xz(pos_x[n_idx], pos_z[n_idx], pos_x[i], pos_z[i])
+			var d := to_self.length()
+			if d < nearest_dist:
+				nearest_dist = d
+				nearest_idx = n_idx
+			if d < SEPARATION_RADIUS:
+				var push_dir := Vector2.RIGHT if d < 0.001 else (to_self / d)
+				if d < 0.001 and i % 2 == 1:
+					push_dir = Vector2.LEFT
+				var weight := 1.0 - (d / SEPARATION_RADIUS)
+				sep_vec += push_dir * (SEPARATION_STRENGTH * weight)
+
+		var target_y := 0.0
+		if nearest_idx >= 0 and nearest_dist < BYPASS_TRIGGER_RADIUS:
+			var bypass_sign := 1.0 if i < nearest_idx else -1.0
+			var congestion := clampf(1.0 - (nearest_dist / BYPASS_TRIGGER_RADIUS), 0.0, 1.0)
+			var max_bypass := bypass_height[i] * BYPASS_CLAMP_FACTOR
+			target_y = clampf(bypass_sign * max_bypass * congestion, -max_bypass, max_bypass)
+		y_offset[i] = move_toward(y_offset[i], target_y, BYPASS_SPRING_SPEED * delta)
+
 		var ot := order_type[i]
 		if ot == OrderType.NONE:
-			vel_x[i] = 0.0
-			vel_z[i] = 0.0
-			y_offset[i] = 0.0
-			# Auto-engage any enemy already inside weapon_range on the XZ plane.
+			var idle_vel := XZMath.clamp_velocity_xz(Vector3(sep_vec.x, 0.0, sep_vec.y))
+			vel_x[i] = idle_vel.x
+			vel_z[i] = idle_vel.z
+			if idle_vel.length_squared() > 0.0001:
+				var nudged := XZMath.clamp_to_xz(Vector3(pos_x[i] + idle_vel.x * delta, 0.0, pos_z[i] + idle_vel.z * delta))
+				pos_x[i] = nudged.x
+				pos_z[i] = nudged.z
+
+			# Auto-engage any enemy already inside weapon_range on the XZ plane (ignores y_offset).
 			var enemy_team := TEAM_ENEMY if teams[i] == TEAM_PLAYER else TEAM_PLAYER
 			var auto_target := spatial_grid.find_nearest(
 				pos_x[i], pos_z[i], weapon_range[i], pos_x, pos_z, teams, enemy_team
@@ -199,9 +281,9 @@ func _step_ships(delta: float) -> void:
 					var hold_yaw := XZMath.yaw_towards(delta_vec.x, delta_vec.y)
 					yaw[i] = rotate_toward(yaw[i], hold_yaw, turn_rate[i] * delta)
 				_try_fire(i, target_ship[i])
-			vel_x[i] = 0.0
-			vel_z[i] = 0.0
-			y_offset[i] = 0.0
+			var hold_vel := XZMath.clamp_velocity_xz(Vector3(sep_vec.x, 0.0, sep_vec.y))
+			vel_x[i] = hold_vel.x
+			vel_z[i] = hold_vel.z
 			continue
 
 		var desired_yaw := XZMath.yaw_towards(delta_vec.x, delta_vec.y)
@@ -215,14 +297,52 @@ func _step_ships(delta: float) -> void:
 		var max_step := dist - (0.0 if ot == OrderType.MOVE else stop_dist * 0.95)
 		var step := minf(move_speed * delta, maxf(max_step, 0.0))
 
-		var clamped_vel := XZMath.clamp_velocity_xz(Vector3(fwd.x * move_speed, 0.0, fwd.y * move_speed))
+		var clamped_vel := XZMath.clamp_velocity_xz(
+			Vector3(fwd.x * move_speed + sep_vec.x, 0.0, fwd.y * move_speed + sep_vec.y)
+		)
 		vel_x[i] = clamped_vel.x
 		vel_z[i] = clamped_vel.z
 
-		var next_pos := XZMath.clamp_to_xz(Vector3(pos_x[i] + fwd.x * step, 0.0, pos_z[i] + fwd.y * step))
+		var next_pos := XZMath.clamp_to_xz(Vector3(
+			pos_x[i] + fwd.x * step + sep_vec.x * delta,
+			0.0,
+			pos_z[i] + fwd.y * step + sep_vec.y * delta
+		))
 		pos_x[i] = next_pos.x
 		pos_z[i] = next_pos.z
-		y_offset[i] = 0.0
+
+
+func _process_production(delta: float) -> void:
+	var finished := production.tick(delta)
+	for ship_id in finished:
+		var rally := _find_safe_rally_point(RALLY_ORIGIN.x, RALLY_ORIGIN.y)
+		var new_idx := _spawn_ship(ship_id, TEAM_PLAYER, rally.x, rally.y, 0.0)
+		if new_idx >= 0:
+			print("Production complete: %s spawned at (%.1f, %.1f). Ore: %d" % [ship_id, rally.x, rally.y, production.get_ore()])
+
+
+func queue_production(ship_id: String) -> bool:
+	if production.queue_ship(ship_id, catalog):
+		print("Queued %s (queue=%d, ore=%d)" % [ship_id, production.get_queue_size(), production.get_ore()])
+		return true
+	print("Cannot queue %s (insufficient ore=%d)" % [ship_id, production.get_ore()])
+	return false
+
+
+func _find_safe_rally_point(base_x: float, base_z: float) -> Vector2:
+	spatial_grid.rebuild(pos_x, pos_z, alive)
+	var candidate := Vector2(base_x, base_z)
+	if spatial_grid.find_nearest(candidate.x, candidate.y, SEPARATION_RADIUS, pos_x, pos_z) < 0:
+		return candidate
+	for ring in range(1, 6):
+		var radius := float(ring) * SEPARATION_RADIUS
+		for step_i in range(8):
+			var angle := float(step_i) * TAU / 8.0
+			var cx := base_x + cos(angle) * radius
+			var cz := base_z + sin(angle) * radius
+			if spatial_grid.find_nearest(cx, cz, SEPARATION_RADIUS * 0.9, pos_x, pos_z) < 0:
+				return Vector2(cx, cz)
+	return candidate
 
 
 func _try_fire(shooter_idx: int, target_idx: int) -> void:
@@ -386,6 +506,44 @@ func handle_select_at(wx: float, wz: float, additive: bool) -> int:
 	return picked
 
 
+func handle_box_select_screen(start_screen: Vector2, end_screen: Vector2, additive: bool) -> int:
+	var min_x := minf(start_screen.x, end_screen.x)
+	var max_x := maxf(start_screen.x, end_screen.x)
+	var min_y := minf(start_screen.y, end_screen.y)
+	var max_y := maxf(start_screen.y, end_screen.y)
+
+	var screen_corners := [
+		Vector2(min_x, min_y),
+		Vector2(max_x, min_y),
+		Vector2(max_x, max_y),
+		Vector2(min_x, max_y),
+	]
+	var quad := PackedVector2Array()
+	for sc in screen_corners:
+		var hit: Variant = _raycast_xz(sc)
+		if hit == null:
+			return 0
+		var v := hit as Vector3
+		quad.append(Vector2(v.x, v.z))
+
+	return handle_box_select_xz_quad(quad, additive)
+
+
+func handle_box_select_xz_quad(quad: PackedVector2Array, additive: bool) -> int:
+	if not additive:
+		for i in range(_ship_count):
+			selected[i] = 0
+
+	var selected_count := 0
+	for i in range(_ship_count):
+		if alive[i] == 0 or teams[i] != TEAM_PLAYER:
+			continue
+		if XZMath.point_in_convex_quad_xz(pos_x[i], pos_z[i], quad):
+			selected[i] = 1
+			selected_count += 1
+	return selected_count
+
+
 func handle_order_at(wx: float, wz: float) -> int:
 	var selected_indices := _get_selected_indices()
 	if selected_indices.is_empty():
@@ -463,6 +621,7 @@ func _spawn_ship(ship_id: String, team: int, x: float, z: float, initial_yaw: fl
 	vel_z.append(0.0)
 	yaw.append(initial_yaw)
 	y_offset.append(0.0)
+	bypass_height.append(float(stats.get("bypass_height", 2.5)))
 
 	var ship_max_hp := float(stats.get("max_hp", 100.0))
 	hp.append(ship_max_hp)

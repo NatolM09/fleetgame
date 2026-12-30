@@ -191,8 +191,14 @@ func _batch_key(mesh_id: String, team: int) -> String:
 func _ensure_capacity(mm: MultiMesh, required: int) -> void:
 	if mm.instance_count >= required:
 		return
-	var new_cap := maxi(mm.instance_count * 2, required)
-	mm.instance_count = new_cap
+	var old_count := mm.instance_count
+	var old_transforms: Array[Transform3D] = []
+	old_transforms.resize(old_count)
+	for i in range(old_count):
+		old_transforms[i] = mm.get_instance_transform(i)
+	mm.instance_count = maxi(old_count * 2, required)
+	for i in range(old_count):
+		mm.set_instance_transform(i, old_transforms[i])
 
 
 func _setup_shared_meshes() -> void:

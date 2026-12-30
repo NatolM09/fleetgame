@@ -72,3 +72,23 @@ static func ray_to_xz_plane(ray_origin: Vector3, ray_dir: Vector3) -> Variant:
 	if hit == null:
 		return null
 	return clamp_to_xz(hit as Vector3)
+
+
+static func point_in_convex_quad_xz(px: float, pz: float, quad: PackedVector2Array) -> bool:
+	# Strictly 2D point-in-convex-quad check on (x, z), winding-independent.
+	if quad.size() != 4:
+		return false
+	var has_pos := false
+	var has_neg := false
+	for i in range(4):
+		var a := quad[i]
+		var b := quad[(i + 1) % 4]
+		var cross := (b.x - a.x) * (pz - a.y) - (b.y - a.y) * (px - a.x)
+		if cross > 0.00001:
+			has_pos = true
+		elif cross < -0.00001:
+			has_neg = true
+		if has_pos and has_neg:
+			return false
+	return true
+
