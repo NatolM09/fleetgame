@@ -1,8 +1,9 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=8 format=3]
 
 [ext_resource type="Script" path="res://scripts/smoke_test.gd" id="1_smoke"]
 [ext_resource type="Script" path="res://scripts/fleet_renderer.gd" id="2_renderer"]
 [ext_resource type="Script" path="res://scripts/selection_box_overlay.gd" id="3_box"]
+[ext_resource type="Script" path="res://scripts/minimal_hud.gd" id="4_hud"]
 
 [sub_resource type="Environment" id="Environment_main"]
 background_mode = 1
@@ -55,3 +56,6 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 script = ExtResource("3_box")
+
+[node name="HudLayer" type="CanvasLayer" parent="."]
+script = ExtResource("4_hud")

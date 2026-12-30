@@ -6,20 +6,16 @@
 - Stage 4 Slice 2 verified (`verify_slice2.gd` passed, exit code `0`) and committed on `main` (`0e90a47`).
 - Stage 4 Slice 3 verified (`verify_slice2.gd` and `verify_slice3.gd` passed, exit code `0`) and pushed to `origin/main` (`cd2d877`).
 - Stage 4 Slice 4 verified (`verify_slice2.gd`, `verify_slice3.gd`, and `verify_slice4.gd` passed, exit code `0`) and pushed to `origin/main` (`95604c5`).
-- Stage 4 Slice 5 implemented (pending local Godot 4.8 verification):
-  - `data/captains.json` & `src/scripts/captain_catalog.gd`: data-driven Named Captains (`captain_vale`, `captain_mercer`) with `eligible_roles`, `traits`, `base_morale`, `survived`, and stat modifiers.
-  - `data/buildings.json`: extended with remaining v1 buildings (`dir_turret` and `dir_relay` Command Relay).
-  - `src/scripts/fleet_renderer.gd`: added distinct low-poly silhouettes and colors for `turret` and `command_relay` inside the building `MultiMeshInstance3D` batch (`get_total_visible_ships()` untouched).
-  - `src/scripts/smoke_test.gd`:
-    - Flat parallel captain state arrays, role-eligibility enforcement, morale scaling, survival tracking on hull destruction, and starter assignment (`captain_vale` on player `dir_bastion`).
-    - `Turret` XZ-planar defensive firing via `SpatialHashGrid` and shared projectile pool.
-    - `Command Relay` XZ-planar aura applying damage/cooldown bonuses and captain morale regeneration.
-    - Hotkeys `4` (`dir_turret`) and `5` (`dir_relay`) to deploy buildings using ore.
-  - `src/scripts/verify_slice5.gd`: headless `SceneTree` verification covering `CaptainCatalog`, captain attachment/eligibility/morale/survival, `Turret` defensive firing, and `Command Relay` aura modifiers (strictly typed for Godot 4.8).
-  - `src/scripts/verify_slice2.gd`, `src/scripts/verify_slice3.gd`, and `src/scripts/verify_slice4.gd`: preserved unmodified as regression checks.
+- Stage 4 Slice 5 verified (`verify_slice2.gd` through `verify_slice5.gd` passed, exit code `0`) and pushed to `origin/main` (`47d4149`).
+- Stage 4 Wrap-up / Stage 5 Entry (Slice 6) implemented (pending local Godot 4.8 verification):
+  - `src/scripts/campaign_persistence.gd`: saves/loads post-mission JSON briefing summaries under `user://post_mission_briefing.json` (`mission_id`, `match_result`, `elapsed_sec`, `remaining_ore`, and `captains` survival/morale snapshots).
+  - `src/scripts/minimal_hud.gd`: decoupled `CanvasLayer` HUD with ore/queue readout, clickable ship/building production buttons (`1–5` wired to the same `smoke_test.gd` methods), active Sector Stance indicator, selected count & Named Captain status/morale readout, and `VICTORY`/`DEFEAT` result banner (hidden during `PLAYING`).
+  - `src/scenes/smoke_test.tscn` & `src/scripts/smoke_test.gd`: wired `HudLayer` snapshot sync and automatic one-time post-mission briefing persistence on `VICTORY`/`DEFEAT`.
+  - `src/scripts/verify_slice6.gd`: strictly typed headless `SceneTree` verification covering HUD sync, production buttons, stance/captain readout, result banner, and post-mission JSON save/load persistence.
+  - `src/scripts/verify_slice2.gd` through `verify_slice5.gd`: preserved unmodified as regression checks.
 
-## Single Next Task (Stage 4 Wrap-up / Stage 5 Entry)
-Verify `verify_slice2.gd`, `verify_slice3.gd`, `verify_slice4.gd`, and `verify_slice5.gd` in Godot 4.8, commit to Git, then build the minimal playable HUD (ore readout, production buttons, stance indicator, match result banner) and post-mission captain briefing persistence.
+## Single Next Task (Stage 5 Next Slice)
+Verify `verify_slice2.gd` through `verify_slice6.gd` in Godot 4.8, commit to Git, then build the post-mission briefing scene reading `CampaignPersistence` and wire transition into a second mission (`data/missions/act1_m02.json`).
 
 ## Constraints & Reminders
 - Read design/GDD.md before making gameplay or schema changes (per AGENTS.md).

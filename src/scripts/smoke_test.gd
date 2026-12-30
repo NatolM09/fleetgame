@@ -46,6 +46,7 @@ const PICKET_LEASH_MULT := 2.2
 @onready var _renderer: FleetRenderer = $FleetRenderer
 @onready var _target_marker: MeshInstance3D = $TargetMarker
 @onready var _box_overlay: SelectionBoxOverlay = $SelectionLayer/SelectionBoxOverlay
+@onready var _hud: MinimalHUD = $HudLayer
 
 var catalog := ShipCatalog.new()
 var building_catalog := BuildingCatalog.new()
@@ -144,6 +145,8 @@ var mission_elapsed := 0.0
 var starting_ore := 0
 var match_state: int = MatchState.PLAYING
 var match_end_reason := ""
+var briefing_save_path: String = CampaignPersistence.DEFAULT_SAVE_PATH
+var _briefing_saved := false
 var _wave_spawned := PackedByteArray()
 
 # Drag-box selection state (screen-space start/current projected to XZ on release).
@@ -201,8 +204,17 @@ func _ready() -> void:
 		selected[0] = 1
 
 	spatial_grid.rebuild(pos_x, pos_z, alive)
+	if _hud != null:
+		_hud.ship_build_requested.connect(func(ship_id: String) -> void: queue_production(ship_id))
+		_hud.building_deploy_requested.connect(func(building_id: String) -> void:
+			if building_id == "dir_turret":
+				deploy_building_with_ore("dir_turret", -12.0, 22.0)
+			elif building_id == "dir_relay":
+				deploy_building_with_ore("dir_relay", 14.0, 26.0)
+		)
 	_sync_renderer()
-	print("Stage 4 Slice 5 ready (%s, ore=%d). LMB/Drag: select. RMB: move/attack. 1/2/3: build ships. 4/5: Turret/Relay. Z/X/C/V: stances." % [mission.get_title(), production.get_ore()])
+	_sync_hud()
+	print("Stage 4 Slice 5 / Stage 5 Entry ready (%s, ore=%d). LMB/Drag: select. RMB: move/attack. 1/2/3: build ships. 4/5: Turret/Relay. Z/X/C/V: stances." % [mission.get_title(), production.get_ore()])
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -280,6 +292,7 @@ func _physics_process(delta: float) -> void:
 
 func _process(_delta: float) -> void:
 	_sync_renderer()
+	_sync_hud()
 
 
 func _step_ships(delta: float) -> void:
@@ -847,6 +860,8 @@ func _evaluate_match_state() -> void:
 	if find_alive_building_by_type(TEAM_PLAYER, "shipyard") < 0:
 		match_state = MatchState.DEFEAT
 		match_end_reason = "Player Shipyard destroyed"
+		_save_post_mission_briefing()
+		_sync_hud()
 		print("MATCH RESULT: DEFEAT (%s)" % match_end_reason)
 		return
 
@@ -871,7 +886,43 @@ func _evaluate_match_state() -> void:
 	if objectives_done and not enemy_ships_alive:
 		match_state = MatchState.VICTORY
 		match_end_reason = "Mission objectives and hostiles cleared"
+		_save_post_mission_briefing()
+		_sync_hud()
 		print("MATCH RESULT: VICTORY (%s)" % match_end_reason)
+
+
+func build_post_mission_summary() -> Dictionary:
+	var captains_list: Array[Dictionary] = []
+	for i in range(_ship_count):
+		if captain_id[i] == "":
+			continue
+		captains_list.append({
+			"id": captain_id[i],
+			"ship_id": ship_ids[i],
+			"survived": captain_survived[i] != 0,
+			"morale": captain_morale[i],
+		})
+	var result_str: String = "PLAYING"
+	if match_state == MatchState.VICTORY:
+		result_str = "VICTORY"
+	elif match_state == MatchState.DEFEAT:
+		result_str = "DEFEAT"
+	return {
+		"mission_id": mission.get_id(),
+		"match_result": result_str,
+		"elapsed_sec": mission_elapsed,
+		"remaining_ore": production.get_ore(),
+		"captains": captains_list,
+	}
+
+
+func _save_post_mission_briefing() -> void:
+	if _briefing_saved:
+		return
+	var summary: Dictionary = build_post_mission_summary()
+	if CampaignPersistence.save_summary(summary, briefing_save_path):
+		_briefing_saved = true
+		print("Saved post-mission briefing to %s" % briefing_save_path)
 
 
 func _remove_projectile(index: int) -> void:
@@ -1169,6 +1220,50 @@ func _sync_renderer() -> void:
 	_renderer.sync_ships(pos_x, pos_z, yaw, y_offset, mesh_ids, teams, alive, selected, _ship_count)
 	_renderer.sync_projectiles(proj_x, proj_z, proj_yaw, proj_team, _proj_count)
 	_renderer.sync_buildings(bldg_x, bldg_z, bldg_radius, bldg_types, bldg_teams, bldg_alive, _bldg_count)
+
+
+func get_hud_snapshot() -> Dictionary:
+	var sel_indices: PackedInt32Array = _get_selected_indices()
+	var stance_names: Array[String] = ["ANCHOR", "SCREEN", "PICKET", "BREACH"]
+	var stance_label: String = "NONE"
+	var cap_idx: int = -1
+
+	if not sel_indices.is_empty():
+		var first_idx: int = sel_indices[0]
+		stance_label = stance_names[clampi(stance[first_idx], 0, 3)]
+		for idx in sel_indices:
+			if captain_id[idx] != "":
+				cap_idx = idx
+				break
+
+	# Fallback to first captained player hull (e.g., Captain Vale on starter Bastion).
+	if cap_idx < 0:
+		for i in range(_ship_count):
+			if teams[i] == TEAM_PLAYER and captain_id[i] != "":
+				cap_idx = i
+				break
+
+	var captain_text: String = "Captain: NONE"
+	if cap_idx >= 0:
+		var c_data: Dictionary = captain_catalog.get_captain(captain_id[cap_idx])
+		var c_name: String = String(c_data.get("name", captain_id[cap_idx]))
+		var c_status: String = "ALIVE" if captain_survived[cap_idx] != 0 else "LOST"
+		captain_text = "%s: %s | Morale: %d" % [c_name, c_status, int(round(captain_morale[cap_idx]))]
+
+	return {
+		"ore": production.get_ore(),
+		"queue_size": production.get_queue_size(),
+		"selected_count": sel_indices.size(),
+		"stance_label": stance_label,
+		"captain_text": captain_text,
+		"match_state": match_state,
+		"match_reason": match_end_reason,
+	}
+
+
+func _sync_hud() -> void:
+	if _hud != null:
+		_hud.apply_snapshot(get_hud_snapshot())
 
 
 func _raycast_xz(screen_pos: Vector2) -> Variant:
